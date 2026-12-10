@@ -1,0 +1,125 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Premium Bag Shop</title>
+<style>
+*{box-sizing:border-box}body{margin:0;font-family:system-ui,sans-serif;background:#111;color:#eee}
+header{display:flex;justify-content:space-between;align-items:center;padding:14px 20px;background:#1b1b1b;position:sticky;top:0;flex-wrap:wrap;gap:8px}
+h1{font-size:20px;margin:0}nav button{margin-left:6px}
+main{max-width:1000px;margin:20px auto;padding:0 16px}
+button{background:#38bdf8;border:0;color:#000;font-weight:600;padding:8px 14px;border-radius:8px;cursor:pointer}
+button.ghost{background:#333;color:#eee}button.danger{background:#f87171}
+input,select{padding:9px;border-radius:8px;border:1px solid #444;background:#1e1e1e;color:#eee;margin:4px 0;width:100%}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:14px}
+.card{background:#1b1b1b;border:1px solid #333;border-radius:12px;padding:12px}
+.card img{width:100%;border-radius:8px}.muted{color:#999;font-size:13px}
+.row{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:10px 0;border-bottom:1px solid #2a2a2a}
+.bar{display:flex;gap:8px;margin-bottom:14px}.bar input,.bar select{width:auto;flex:1}
+.box{max-width:380px;margin:30px auto}#toast{position:fixed;bottom:20px;left:50%;transform:translateX(-50%);background:#333;padding:10px 18px;border-radius:8px;display:none}
+.tag{padding:2px 8px;border-radius:99px;background:#334155;font-size:12px}
+</style></head><body>
+<header><h1>👜 Premium Bag Shop</h1><nav id="nav"></nav></header>
+<main id="app"></main><div id="toast"></div>
+<script>
+const API = '/api';
+let token = localStorage.getItem('token');
+let user = JSON.parse(localStorage.getItem('user') || 'null');
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const money = (n) => '₹' + Number(n).toLocaleString('en-IN');
+
+function toast(m) { const t = $('toast'); t.textContent = m; t.style.display = 'block'; setTimeout(() => t.style.display = 'none', 2500); }
+
+async function api(path, opts = {}) {
+  const r = await fetch(API + path, {
+    method: opts.method || 'GET',
+    headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: 'Bearer ' + token } : {}) },
+    body: opts.body ? JSON.stringify(opts.body) : undefined,
+  });
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(d.message || 'Request failed');
+  return d;
+}
+const act = async (fn) => { try { await fn(); } catch (e) { toast(e.message); } };
+
+function nav() {
+  $('nav').innerHTML = `<button class="ghost" onclick="shop()">Shop</button>` + (user
+    ? `<button class="ghost" onclick="cart()">Cart</button><button class="ghost" onclick="orders()">Orders</button><button class="danger" onclick="logout()">Logout (${esc(user.name)})</button>`
+    : `<button onclick="authView()">Login</button>`);
+}
+function logout() { token = null; user = null; localStorage.clear(); nav(); shop(); }
+
+async function shop() {
+  $('app').innerHTML = `<div class="bar"><input id="q" placeholder="Search bags..."><select id="cat"><option value="">All categories</option></select><select id="sort"><option value="-createdAt">Newest</option><option value="price">Price ↑</option><option value="-price">Price ↓</option></select><button onclick="loadProducts()">Go</button></div><div id="list" class="grid"></div>`;
+  act(async () => {
+    const { categories } = await api('/products/categories');
+    $('cat').innerHTML += categories.map((c) => `<option>${esc(c)}</option>`).join('');
+    loadProducts();
+  });
+}
+function loadProducts() {
+  act(async () => {
+    const p = new URLSearchParams({ search: $('q').value, category: $('cat').value, sort: $('sort').value });
+    [...p].forEach(([k, v]) => !v && p.delete(k));
+    const { products } = await api('/products?' + p);
+    $('list').innerHTML = products.map((x) => `<div class="card"><img src="${esc(x.images[0])}"><h3>${esc(x.name)}</h3>
+      <div class="muted">${esc(x.brand)} · <span class="tag">${esc(x.category)}</span></div><p>${esc(x.description)}</p>
+      <div class="row" style="border:0"><b>${money(x.price)}</b><span class="muted">${x.stock ? x.stock + ' left' : 'Out of stock'}</span></div>
+      <button ${x.stock ? '' : 'disabled'} onclick="addToCart('${x._id}')">Add to cart</button></div>`).join('') || '<p>No products found.</p>';
+  });
+}
+function addToCart(id) {
+  if (!user) return authView();
+  act(async () => { await api('/cart/items', { method: 'POST', body: { productId: id, quantity: 1 } }); toast('Added to cart'); });
+}
+
+function cart() {
+  act(async () => {
+    const c = await api('/cart');
+    $('app').innerHTML = `<h2>Your Cart</h2>` + (c.items.map((i) => `<div class="row"><div><b>${esc(i.product.name)}</b><div class="muted">${money(i.product.price)} each</div></div>
+      <div><button class="ghost" onclick="setQty('${i.product._id}',${i.quantity - 1})">−</button> ${i.quantity} <button class="ghost" onclick="setQty('${i.product._id}',${i.quantity + 1})">+</button></div>
+      <b>${money(i.lineTotal)}</b></div>`).join('') || '<p>Cart is empty.</p>') + (c.items.length ? `
+      <h3>Total: ${money(c.totalAmount)}</h3><h3>Shipping</h3>
+      <input id="l1" placeholder="Address line"><input id="city" placeholder="City"><input id="state" placeholder="State"><input id="pin" placeholder="Postal code">
+      <select id="pay"><option>COD</option><option>UPI</option><option>CARD</option></select><br><br><button onclick="checkout()">Place order</button>` : '');
+  });
+}
+function setQty(id, q) { act(async () => { await api('/cart/items/' + id, { method: 'PUT', body: { quantity: q } }); cart(); }); }
+function checkout() {
+  act(async () => {
+    const { order } = await api('/orders/checkout', { method: 'POST', body: {
+      paymentMethod: $('pay').value,
+      shippingAddress: { line1: $('l1').value, city: $('city').value, state: $('state').value, postalCode: $('pin').value, country: 'India' } } });
+    toast('Order placed! #' + order._id.slice(-6)); orders();
+  });
+}
+
+function orders() {
+  act(async () => {
+    const { orders } = await api('/orders');
+    $('app').innerHTML = `<h2>Order History</h2>` + (orders.map((o) => `<div class="card" style="margin-bottom:10px"><div class="row" style="border:0"><b>#${o._id.slice(-6)}</b><span class="tag">${o.status}</span></div>
+      ${o.items.map((i) => `<div class="muted">${esc(i.name)} × ${i.quantity}</div>`).join('')}
+      <p><b>${money(o.totalAmount)}</b> · ${new Date(o.createdAt).toLocaleString()}</p>
+      ${o.status === 'pending' ? `<button class="danger" onclick="cancelOrder('${o._id}')">Cancel</button>` : ''}</div>`).join('') || '<p>No orders yet.</p>');
+  });
+}
+function cancelOrder(id) { act(async () => { await api(`/orders/${id}/cancel`, { method: 'PATCH' }); orders(); }); }
+
+function authView(register) {
+  $('app').innerHTML = `<div class="box card"><h2>${register ? 'Register' : 'Login'}</h2>
+    ${register ? '<input id="n" placeholder="Name">' : ''}<input id="e" placeholder="Email"><input id="p" type="password" placeholder="Password">
+    <br><br><button onclick="submitAuth(${!!register})">${register ? 'Create account' : 'Login'}</button>
+    <p class="muted" style="cursor:pointer" onclick="authView(${!register})">${register ? 'Have an account? Login' : 'New here? Register'}</p></div>`;
+}
+function submitAuth(register) {
+  act(async () => {
+    const body = { email: $('e').value, password: $('p').value };
+    if (register) body.name = $('n').value;
+    const d = await api('/auth/' + (register ? 'register' : 'login'), { method: 'POST', body });
+    token = d.token; user = d.user;
+    localStorage.setItem('token', token); localStorage.setItem('user', JSON.stringify(user));
+    nav(); shop();
+  });
+}
+nav(); shop();
+</script></body></html>
